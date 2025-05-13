@@ -1,0 +1,209 @@
+From 2bd19483df20580df5c0bd08ae816680d7eaed2d Mon Sep 17 00:00:00 2001
+From: L. Schmidt <l-schmidt@example.invalid>
+Date: Tue, 13 May 2025 09:09:36 +0200
+Subject: [PATCH 8/9] Carry forward optional YOLOv8 CPU and GPU functions
+
+---
+ custom-yolov8/function-gpu.yaml | 68 +++++++++++++++++++++++++++++++++
+ custom-yolov8/function.yaml     | 57 +++++++++++++++++++++++++++
+ custom-yolov8/main.py           | 51 +++++++++++++++++++++++++
+ 3 files changed, 176 insertions(+)
+ create mode 100644 custom-yolov8/function-gpu.yaml
+ create mode 100644 custom-yolov8/function.yaml
+ create mode 100644 custom-yolov8/main.py
+
+diff --git a/custom-yolov8/function-gpu.yaml b/custom-yolov8/function-gpu.yaml
+new file mode 100644
+index 0000000..d389acc
+--- /dev/null
++++ b/custom-yolov8/function-gpu.yaml
+@@ -0,0 +1,68 @@
++metadata:
++  name: custom-model-yolov8-gpu
++  namespace: cvat
++  annotations:
++    name: custom-model-yolov8-gpu
++    type: detector
++    framework: pytorch
++    # Replace the example with the class IDs and names from your weights.
++    spec: |
++      [
++        {"id": 0, "name": "example_object"}
++      ]
++spec:
++  description: custom-model-yolov8-gpu
++  runtime: 'python:3.9'
++  handler: main:handler
++  eventTimeout: 30s
++
++  build:
++    image: custom-model-yolov8-gpu
++    baseImage: ubuntu:22.04
++
++    directives:
++      preCopy:
++        - kind: ENV
++          value: DEBIAN_FRONTEND=noninteractive
++        # set NVIDIA container runtime settings
++        - kind: ENV
++          value: NVIDIA_VISIBLE_DEVICES=all
++        - kind: ENV
++          value: NVIDIA_DRIVER_CAPABILITIES=compute,utility
++        - kind: ENV
++          value: RUN_ON_GPU="true"
++        - kind: RUN
++          value: apt-get update && apt-get -y install curl git python3 python3-pip
++        - kind: RUN
++          value: apt-get -y install libgl1-mesa-glx libglib2.0-dev
++        - kind: WORKDIR
++          value: /opt/nuclio
++          #
++          # make sure that for the next step (at least) the ultralytics package version
++          # is compatible to that of the the ultralytics package used to train the custom model
++        - kind: RUN
++          value: pip3 install torch==2.5.1 ultralytics==8.0.114 opencv-python==4.7.0.72 numpy==1.24.3
++        - kind: RUN
++          value: ln -s /usr/bin/pip3 /usr/local/bin/pip
++        - kind: RUN
++          value: ln -s /usr/bin/python3 /usr/local/bin/python
++
++  triggers:
++    myHttpTrigger:
++      numWorkers: 6
++      kind: 'http'
++      workerAvailabilityTimeoutMilliseconds: 10000
++      attributes:
++        maxRequestBodySize: 33554432 # 32MB
++
++  # Further required GPU parameters
++  resources:
++    limits:
++      nvidia.com/gpu: 1
++
++  platform:
++    attributes:
++      restartPolicy:
++        name: always
++        maximumRetryCount: 3
++      mountMode: volume
+diff --git a/custom-yolov8/function.yaml b/custom-yolov8/function.yaml
+new file mode 100644
+index 0000000..0b6cf58
+--- /dev/null
++++ b/custom-yolov8/function.yaml
+@@ -0,0 +1,57 @@
++metadata:
++  name: custom-model-yolov8
++  namespace: cvat
++  annotations:
++    name: custom-model-yolov8
++    type: detector
++    framework: pytorch
++    # Replace the example with the class IDs and names from your weights.
++    spec: |
++      [
++        {"id": 0, "name": "example_object"}
++      ]
++spec:
++  description: custom-model-yolov8
++  runtime: 'python:3.9'
++  handler: main:handler
++  eventTimeout: 30s
++
++  build:
++    image: custom-model-yolov8
++    baseImage: ubuntu:22.04
++
++    directives:
++      preCopy:
++        - kind: ENV
++          value: DEBIAN_FRONTEND=noninteractive
++        - kind: RUN
++          value: apt-get update && apt-get -y install curl git python3 python3-pip
++        - kind: RUN
++          value: apt-get -y install libgl1-mesa-glx libglib2.0-dev
++        - kind: WORKDIR
++          value: /opt/nuclio
++          #
++          # make sure that for the next step (at least) the ultralytics package version
++          # is compatible to that of the the ultralytics package used to train the custom model
++        - kind: RUN
++          value: pip3 install ultralytics==8.0.114 opencv-python==4.7.0.72 numpy==1.24.3
++          #
++        - kind: RUN
++          value: ln -s /usr/bin/pip3 /usr/local/bin/pip
++        - kind: RUN
++          value: ln -s /usr/bin/python3 /usr/local/bin/python
++
++  triggers:
++    myHttpTrigger:
++      numWorkers: 2
++      kind: 'http'
++      workerAvailabilityTimeoutMilliseconds: 10000
++      attributes:
++        maxRequestBodySize: 33554432 # 32MB
++
++  platform:
++    attributes:
++      restartPolicy:
++        name: always
++        maximumRetryCount: 3
++      mountMode: volume
+\ No newline at end of file
+diff --git a/custom-yolov8/main.py b/custom-yolov8/main.py
+new file mode 100644
+index 0000000..7f2c3e3
+--- /dev/null
++++ b/custom-yolov8/main.py
+@@ -0,0 +1,51 @@
++
++import io
++import base64
++import json
++from pathlib import Path
++
++import cv2
++import numpy as np
++from ultralytics import YOLO
++
++# Initialize your model
++def init_context(context):
++	context.logger.info('Init context...  0%')
++	weights = Path(__file__).with_name('model.pt')
++	if not weights.is_file():
++		raise FileNotFoundError('Place your model.pt beside main.py before deploying')
++	model = YOLO(str(weights))
++	context.user_data.model_handler = model
++	context.logger.info('Init context...100%')
++
++# Inference endpoint
++def handler(context, event):
++	context.logger.info('Run custom yolov8 model')
++	data = event.body
++	image_buffer = io.BytesIO(base64.b64decode(data['image']))
++	image = cv2.imdecode(np.frombuffer(image_buffer.getvalue(), np.uint8), cv2.IMREAD_COLOR)
++
++	results = context.user_data.model_handler(image)
++	result = results[0]
++
++	boxes = result.boxes.data[:,:4]
++	confs = result.boxes.conf
++	clss = result.boxes.cls
++	class_name = result.names
++
++	detections = []
++	threshold = 0.1
++	for box, conf, cls in zip(boxes, confs, clss):
++		label = class_name[int(cls)]
++		if conf >= threshold:
++			# must be in this format
++			detections.append({
++				'confidence': str(float(conf)),
++				'label': label,
++				'points': box.tolist(),
++				'type': 'rectangle',
++			})
++
++	return context.Response(body=json.dumps(detections), headers={},
++		content_type='application/json', status_code=200)
++
