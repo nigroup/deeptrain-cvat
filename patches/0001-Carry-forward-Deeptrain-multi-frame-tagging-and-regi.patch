@@ -1,0 +1,348 @@
+From d33f9b3ab7e712700ccdeefac31ff51f7f41bd74 Mon Sep 17 00:00:00 2001
+From: L. Schmidt <l-schmidt@example.invalid>
+Date: Tue, 13 May 2025 09:09:36 +0200
+Subject: [PATCH 1/9] Carry forward Deeptrain multi-frame tagging and
+ registration UI
+
+---
+ .../controls-side-bar/setup-tag-popover.tsx   |  77 +++++++++++-
+ .../register-page/register-form.tsx           |  15 +--
+ .../controls-side-bar/setup-tag-popover.tsx   | 111 ++++++++++++++++--
+ 3 files changed, 178 insertions(+), 25 deletions(-)
+
+diff --git a/cvat-ui/src/components/annotation-page/standard-workspace/controls-side-bar/setup-tag-popover.tsx b/cvat-ui/src/components/annotation-page/standard-workspace/controls-side-bar/setup-tag-popover.tsx
+index 513fbe2..94ade82 100644
+--- a/cvat-ui/src/components/annotation-page/standard-workspace/controls-side-bar/setup-tag-popover.tsx
++++ b/cvat-ui/src/components/annotation-page/standard-workspace/controls-side-bar/setup-tag-popover.tsx
+@@ -6,6 +6,10 @@ import React from 'react';
+ import { Row, Col } from 'antd/lib/grid';
+ import Button from 'antd/lib/button';
+ import Text from 'antd/lib/typography/Text';
++import { clamp } from 'utils/math';
++import Checkbox, { CheckboxChangeEvent } from 'antd/lib/checkbox/Checkbox';
++
++import InputNumber from 'antd/lib/input-number';
+ 
+ import LabelSelector from 'components/label-selector/label-selector';
+ import { PlusOutlined } from '@ant-design/icons';
+@@ -15,13 +19,22 @@ interface Props {
+     labels: any[];
+     selectedLabelID: number | null;
+     repeatShapeShortcut: string;
++    numberOfPoints?: number;
++    numberOfPoint?: number;
++    skipallframes():void;
+     onChangeLabel(value: string): void;
++    onChangePoints(value: number | undefined): void;
++    tonChangePoints(value: number | undefined): void;
+     onSetup(): void;
++    setSkipFrame(value: boolean): void;
++    skipFrame: boolean;
+ }
+ 
+ function SetupTagPopover(props: Props): JSX.Element {
+     const {
+-        labels, selectedLabelID, repeatShapeShortcut, onChangeLabel, onSetup,
++        labels, selectedLabelID, repeatShapeShortcut, onChangeLabel, onSetup, onChangePoints,
++        tonChangePoints, numberOfPoint, numberOfPoints, skipallframes,
++        skipFrame, setSkipFrame,
+     } = props;
+ 
+     return (
+@@ -56,6 +69,68 @@ function SetupTagPopover(props: Props): JSX.Element {
+                     </CVATTooltip>
+                 </Col>
+             </Row>
++            <Row justify='start'>
++                <Col span={14}>
++                    <Text className='cvat-text-color'> Number of frames: </Text>
++                </Col>
++                <Col span={10}>
++                    <InputNumber
++                        onChange={(value: number | undefined | string | null) => {
++                            if (typeof value === 'undefined' || value === null) {
++                                onChangePoints(undefined);
++                            } else {
++                                onChangePoints(Math.floor(clamp(+value, 1, Number.MAX_SAFE_INTEGER)));
++                            }
++                        }}
++                        className='cvat-draw-shape-popover-points-selector'
++                        min={1}
++                        value={numberOfPoints}
++                        step={1}
++                    />
++                </Col>
++            </Row>
++            <Row className='cvat-tag-annotation-checkbox-skip-frame'>
++                <Col>
++                    <Checkbox
++                        checked={skipFrame}
++                        onChange={(event: CheckboxChangeEvent): void => {
++                            setSkipFrame(event.target.checked);
++                        }}
++                    >
++                        Skip frames
++                    </Checkbox>
++                </Col>
++            </Row>
++            <Row justify='start' align='middle'>
++                <Col span={10}>
++                    <Text className='cvat-text-color'> Forward frames: </Text>
++                </Col>
++                <Col>
++                    <InputNumber
++                        onChange={(value: number | undefined | string | null) => {
++                            if (typeof value === 'undefined' || value === null) {
++                                tonChangePoints(1);
++                            } else {
++                                tonChangePoints(Math.floor(clamp(+value, 1, Number.MAX_SAFE_INTEGER)));
++                            }
++                        }}
++                        className='cvat-draw-shape-popover-points-selector'
++                        min={1}
++                        value={numberOfPoint}
++                        step={1}
++                    />
++                </Col>
++                <Col>
++                    <CVATTooltip title='Press to jump frames'>
++                        <Button
++                            type='primary'
++                            className='cvat-add-tag-button'
++                            onClick={() => skipallframes()}
++                            icon={<PlusOutlined />}
++                        />
++                    </CVATTooltip>
++                </Col>
++            </Row>
+         </div>
+     );
+ }
+diff --git a/cvat-ui/src/components/register-page/register-form.tsx b/cvat-ui/src/components/register-page/register-form.tsx
+index a0e19ca..25f4145 100644
+--- a/cvat-ui/src/components/register-page/register-form.tsx
++++ b/cvat-ui/src/components/register-page/register-form.tsx
+@@ -6,7 +6,6 @@
+ import React, { useState } from 'react';
+ import Icon from '@ant-design/icons';
+ import Form, { RuleRender, RuleObject } from 'antd/lib/form';
+-import Button from 'antd/lib/button';
+ import Checkbox from 'antd/lib/checkbox';
+ import { Link } from 'react-router-dom';
+ import { BackArrowIcon } from 'icons';
+@@ -103,7 +102,7 @@ const validateAgreement: ((userAgreements: UserAgreement[]) => RuleRender) = (
+ 
+ function RegisterFormComponent(props: Props): JSX.Element {
+     const {
+-        fetching, onSubmit, userAgreements, hideLoginLink,
++        onSubmit, userAgreements, hideLoginLink,
+     } = props;
+ 
+     const authQuery = useAuthQuery();
+@@ -283,18 +282,6 @@ function RegisterFormComponent(props: Props): JSX.Element {
+                         </Checkbox>
+                     </Form.Item>
+                 ))}
+-
+-                <Form.Item>
+-                    <Button
+-                        type='primary'
+-                        htmlType='submit'
+-                        className='cvat-credentials-action-button'
+-                        loading={fetching}
+-                        disabled={fetching}
+-                    >
+-                        Create account
+-                    </Button>
+-                </Form.Item>
+             </Form>
+         </div>
+     );
+diff --git a/cvat-ui/src/containers/annotation-page/standard-workspace/controls-side-bar/setup-tag-popover.tsx b/cvat-ui/src/containers/annotation-page/standard-workspace/controls-side-bar/setup-tag-popover.tsx
+index 40b9df2..1aab12b 100644
+--- a/cvat-ui/src/containers/annotation-page/standard-workspace/controls-side-bar/setup-tag-popover.tsx
++++ b/cvat-ui/src/containers/annotation-page/standard-workspace/controls-side-bar/setup-tag-popover.tsx
+@@ -6,8 +6,9 @@ import React from 'react';
+ import { connect } from 'react-redux';
+ 
+ import { CombinedState } from 'reducers';
+-import { createAnnotationsAsync, rememberObject } from 'actions/annotation-actions';
++import { createAnnotationsAsync, rememberObject, changeFrameAsync } from 'actions/annotation-actions';
+ import SetupTagPopoverComponent from 'components/annotation-page/standard-workspace/controls-side-bar/setup-tag-popover';
++import isAbleToChangeFrame from 'utils/is-able-to-change-frame';
+ 
+ import { Canvas } from 'cvat-canvas-wrapper';
+ import {
+@@ -17,6 +18,7 @@ import {
+ const cvat = getCore();
+ interface DispatchToProps {
+     onAnnotationCreate(states: ObjectState[]): void;
++    changeFrame(frame: number, fillBuffer?: boolean, frameStep?: number): void;
+     onRememberObject(labelID: number): void;
+ }
+ 
+@@ -34,6 +36,9 @@ function mapDispatchToProps(dispatch: any): DispatchToProps {
+         onAnnotationCreate(states: ObjectState[]): void {
+             dispatch(createAnnotationsAsync(states));
+         },
++        changeFrame(frame: number, fillBuffer?: boolean, frameStep?: number): void {
++            dispatch(changeFrameAsync(frame, fillBuffer, frameStep));
++        },
+         onRememberObject(labelID: number): void {
+             dispatch(rememberObject({
+                 activeObjectType: ObjectType.TAG,
+@@ -71,8 +76,11 @@ type Props = StateToProps & DispatchToProps;
+ 
+ interface State {
+     selectedLabelID: number | null;
++    numberOfPoints?: number;
++    numberOfPoint: number;
+     frameTags: any[]
+     canAddSelectedTag: boolean;
++    skipFrame: boolean;
+ }
+ 
+ class DrawShapePopoverContainer extends React.PureComponent<Props, State> {
+@@ -91,6 +99,10 @@ class DrawShapePopoverContainer extends React.PureComponent<Props, State> {
+             selectedLabelID: defaultLabelID,
+             canAddSelectedTag: frameTags.every((objectState: any): boolean => objectState.label.id !== defaultLabelID),
+             frameTags,
++            skipFrame: false,
++            numberOfPoints: 1,
++            // eslint-disable-next-line react/no-unused-state
++            numberOfPoint: 1,
+         };
+     }
+ 
+@@ -115,6 +127,12 @@ class DrawShapePopoverContainer extends React.PureComponent<Props, State> {
+         });
+     }
+ 
++    private setSkipFrame = (value: boolean): void => {
++        this.setState({
++            skipFrame: value,
++        });
++    };
++
+     private onChangeLabel = (value: any): void => {
+         const { onRememberObject } = this.props;
+         const { frameTags } = this.state;
+@@ -127,29 +145,95 @@ class DrawShapePopoverContainer extends React.PureComponent<Props, State> {
+         });
+     };
+ 
++    private onChangePoints = (value: number | undefined): void => {
++        this.setState({
++            numberOfPoints: value,
++        });
++    };
++
++    private tonChangePoints = (value: number): void => {
++        this.setState({
++            numberOfPoint: value,
++        });
++    };
++
++    // eslint-disable-next-line react/sort-comp
++    private proccedFrames = async (): Promise<void> => {
++        const { frame, changeFrame, jobInstance } = this.props;
++        const { numberOfPoint } = this.state;
++        for (let i = 1; i <= numberOfPoint; i++) {
++            const framer = await jobInstance.frames.search(
++                { notDeleted: true },
++                frame + i,
++                jobInstance.stopFrame,
++            );
++
++            let x = 0;
++
++            while (!isAbleToChangeFrame()) {
++                await new Promise((resolve) => { setTimeout(resolve, 100); });
++
++                if (x === 50) {
++                    break;
++                }
++
++                x++;
++            }
++
++            if (framer !== null && isAbleToChangeFrame()) {
++                changeFrame(framer);
++                await new Promise((resolve) => { setTimeout(resolve, 100); });
++            }
++        }
++    };
++
+     private onSetup = (): void => {
++        let step:number = 1;
+         const {
+-            frame, labels, canvasInstance, onAnnotationCreate, onRememberObject,
++            frame, labels, canvasInstance, onAnnotationCreate, onRememberObject, changeFrame, jobInstance,
+         } = this.props;
+ 
+-        const { selectedLabelID, canAddSelectedTag } = this.state;
++        // eslint-disable-next-line object-curly-newline
++        const { selectedLabelID, canAddSelectedTag, numberOfPoints, skipFrame } = this.state;
++
++        const onChangeFrame = async (): Promise<void> => {
++            const framer = await jobInstance.frames.search(
++                { notDeleted: true },
++                frame + numberOfPoints!,
++                jobInstance.stopFrame,
++            );
++            if (framer !== null && isAbleToChangeFrame()) {
++                changeFrame(framer);
++            }
++        };
++
+         if (selectedLabelID !== null && canAddSelectedTag) {
+             canvasInstance.cancel();
+ 
+             onRememberObject(selectedLabelID);
+ 
+-            const objectState = new cvat.classes.ObjectState({
+-                objectType: ObjectType.TAG,
+-                label: labels.filter((label: any) => label.id === selectedLabelID)[0],
+-                frame,
+-            });
++            if (typeof numberOfPoints !== 'undefined' || numberOfPoints !== null) {
++                step = numberOfPoints!;
++            }
++
++            for (let i = 0; i < step; i++) {
++                const objectState = new cvat.classes.ObjectState({
++                    objectType: ObjectType.TAG,
++                    label: labels.filter((label: any) => label.id === selectedLabelID)[0],
++                    frame: frame + i,
++                });
+ 
+-            onAnnotationCreate([objectState]);
++                onAnnotationCreate([objectState]);
++
++                if (skipFrame) onChangeFrame();
++            }
+         }
+     };
+ 
+     public render(): JSX.Element {
+-        const { selectedLabelID } = this.state;
++        const {
++            selectedLabelID, numberOfPoints, numberOfPoint, skipFrame,
++        } = this.state;
+         const { normalizedKeyMap } = this.props;
+ 
+         return (
+@@ -159,6 +243,13 @@ class DrawShapePopoverContainer extends React.PureComponent<Props, State> {
+                 repeatShapeShortcut={normalizedKeyMap.SWITCH_DRAW_MODE_STANDARD_CONTROLS}
+                 onChangeLabel={this.onChangeLabel}
+                 onSetup={this.onSetup}
++                numberOfPoints={numberOfPoints}
++                numberOfPoint={numberOfPoint}
++                onChangePoints={this.onChangePoints}
++                tonChangePoints={this.tonChangePoints}
++                setSkipFrame={this.setSkipFrame}
++                skipallframes={this.proccedFrames}
++                skipFrame={skipFrame}
+             />
+         );
+     }
