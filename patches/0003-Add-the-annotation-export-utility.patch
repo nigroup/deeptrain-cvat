@@ -1,0 +1,744 @@
+From a42b7eafcd13d18f25431439797a1ff5f99d2f62 Mon Sep 17 00:00:00 2001
+From: L. Schmidt <l-schmidt@example.invalid>
+Date: Wed, 28 May 2025 09:41:39 +0200
+Subject: [PATCH 3/9] Add the annotation export utility
+
+---
+ output_customization/script.py | 728 +++++++++++++++++++++++++++++++++
+ 1 file changed, 728 insertions(+)
+ create mode 100644 output_customization/script.py
+
+diff --git a/output_customization/script.py b/output_customization/script.py
+new file mode 100644
+index 0000000..6d738da
+--- /dev/null
++++ b/output_customization/script.py
+@@ -0,0 +1,728 @@
++from dataclasses import dataclass, field
++from typing import Any, List, Tuple
++import json
++import os
++import random
++
++@dataclass
++class Label:
++    """
++    Represents a labeled region or span across multiple frames.
++    Attributes:
++        start:    The start frame index of the label.
++        end:      The end frame index of the label.
++        type:     The annotation type.
++        attributes: Dictionary of additional attributes.
++        label_id: A unique identifier for this label.
++        track_id: An identifier for tracking the object across frames.
++        BB:       List of bounding boxes as tuples (x_min, y_min, x_max, y_max) across frames.
++        keyframe: List of bools, True if the bbox at that frame is a keyframe.
++    """
++    start: int
++    end: int
++    type: str
++    attributes: Any
++    label_id: int
++    track_id: int
++    BB: List[Tuple[float, float, float, float]] = field(default_factory=list)
++    keyframe: List[bool] = field(default_factory=list)
++
++    def add_bb(self, bb: Tuple[float, float, float, float], is_keyframe: bool) -> None:
++        """
++        Append a new bounding box and keyframe flag for a subsequent frame.
++        """
++        self.BB.append(bb)
++        self.keyframe.append(is_keyframe)
++
++def IoU(
++    bb1: Tuple[float, float, float, float],
++    bb2: Tuple[float, float, float, float],
++    framestep: int = 1
++) -> float:
++    """
++    Calculate the Intersection over Union (IoU) between two bounding boxes.
++    Accepts [x, y, w, h] or [x_min, y_min, x_max, y_max] and converts if needed.
++    If framestep > 1, the bounding boxes are expanded by a factor proportional to framestep
++    to compensate for larger temporal gaps.
++    Returns IoU percentage (0.0 to 100.0).
++    """
++    if not bb1 or not bb2:
++        return 0.0
++
++    # Convert [x, y, w, h] to [x_min, y_min, x_max, y_max] if needed
++    def to_xyxy(bb):
++        x1, y1, x2, y2 = bb
++        if x2 > x1 and y2 > y1:
++            return bb  # Already in [x_min, y_min, x_max, y_max]
++        else:
++            # Assume [x, y, w, h]
++            return (x1, y1, x1 + x2, y1 + y2)
++
++    bb1 = to_xyxy(bb1)
++    bb2 = to_xyxy(bb2)
++
++    # Expand the bounding boxes if framestep > 1
++    if framestep > 1:
++        def expand(bb, scale):
++            x_min, y_min, x_max, y_max = bb
++            w = x_max - x_min
++            h = y_max - y_min
++            # Expand by scale factor centered on the box
++            dw = (scale - 1) * w / 2
++            dh = (scale - 1) * h / 2
++            return (
++                x_min - dw,
++                y_min - dh,
++                x_max + dw,
++                y_max + dh
++            )
++        # The scale factor can be tuned; here we use 1 + 0.1 * (framestep-1)
++        scale = 1 + 0.1 * (framestep - 1)
++        bb1 = expand(bb1, scale)
++        bb2 = expand(bb2, scale)
++
++    x_min1, y_min1, x_max1, y_max1 = bb1
++    x_min2, y_min2, x_max2, y_max2 = bb2
++
++    x_left = max(x_min1, x_min2)
++    y_top = max(y_min1, y_min2)
++    x_right = min(x_max1, x_max2)
++    y_bottom = min(y_max1, y_max2)
++
++    if x_right < x_left or y_bottom < y_top:
++        return 0.0
++
++    intersection_area = (x_right - x_left) * (y_bottom - y_top)
++    area1 = (x_max1 - x_min1) * (y_max1 - y_min1)
++    area2 = (x_max2 - x_min2) * (y_max2 - y_min2)
++    union_area = area1 + area2 - intersection_area
++
++    if union_area == 0:
++        return 0.0
++
++    return (intersection_area / union_area) * 100.0
++
++def get_json_header(file_path: str) -> dict:
++    """
++    Reads a JSON file and returns the header (all keys except 'items').
++    Args:
++        file_path: Path to the JSON file.
++    Returns:
++        Dictionary containing the header.
++    """
++    with open(file_path, 'r') as f:
++        data = json.load(f)
++    header = {k: v for k, v in data.items() if k != "items"}
++    return header
++
++def get_frame_range(file_path: str) -> Tuple[int, int]:
++    """
++    Determines the start and end frame indices from a JSON file.
++    Returns a tuple: (start_frame, end_frame)
++    """
++    with open(file_path, 'r') as f:
++        data = json.load(f)
++    frames = [item.get('attr', {}).get('frame') for item in data.get('items', []) if 'attr' in item and 'frame' in item['attr']]
++    if not frames:
++        return (None, None)
++    return (min(frames), max(frames))
++
++def assign_unique_track_ids_and_set_keyframes(timeline: List[Label]) -> None:
++    """
++    Assigns a unique track_id to each Label in the timeline and sets all keyframe values to True.
++    Modifies the timeline in place.
++    """
++    for idx, label in enumerate(timeline):
++        label.track_id = idx
++        label.keyframe = [True] * len(label.BB)
++
++def remove_single_frame_objects(timeline: List[Label], framestep: int = 1, consecutive_frames: int = 1) -> List[Label]:
++    """
++    Removes all Label objects from the timeline that exist for only a few frames.
++    Returns a new list with only multi-frame objects.
++    """
++    return [label for label in timeline if (label.end - label.start) > (framestep * consecutive_frames)]
++
++def detect_framestep(file_path: str) -> int:
++    """
++    Automatically detects the framestep of a file by analyzing the frame indices.
++    Returns the most common difference between consecutive frame indices.
++    """
++    with open(file_path, 'r') as f:
++        data = json.load(f)
++    frames = sorted([item.get('attr', {}).get('frame') for item in data.get('items', []) if 'attr' in item and 'frame' in item['attr']])
++    if len(frames) < 2:
++        return 1  # Default to 1 if not enough frames to determine step
++    steps = [frames[i+1] - frames[i] for i in range(len(frames)-1)]
++    # Find the most common step
++    from collections import Counter
++    most_common = Counter(steps).most_common(1)
++    return most_common[0][0] if most_common else 1
++
++def parse_timeline(file_path: str, iou_threshold: float = 0.0, framestep: int = 1) -> List[Label]:
++    """
++    Reads an output JSON file and produces a timeline of Label objects.
++    Combines bounding boxes across frames into objects based on matching label_id and IoU threshold.
++    Returns a list of Labels.
++
++    Args:
++        file_path: Path to the JSON file containing frame outputs.
++        iou_threshold: Minimum IoU (percentage) to consider two boxes the same object.
++        framestep: The step between frames to consider (e.g., 1 for every frame, 24 for every 24th frame).
++    """
++    with open(file_path, 'r') as f:
++        data = json.load(f)
++
++    timeline: List[Label] = []
++
++    for item in data.get('items', []):
++        frame_index = item.get('attr', {}).get('frame')
++        if frame_index % framestep != 0:
++            continue  # Skip frames not matching the framestep
++        for ann in item.get('annotations', []):
++            current_type = ann.get('type', 'bbox')
++            if current_type != "bbox":
++                continue
++            bbox = tuple(ann.get('bbox', []))
++            current_label_id = ann.get('label_id')
++            current_attributes = ann.get('attributes', {})
++            current_track_id = current_attributes.get('track_id')
++            is_keyframe = current_attributes.get('keyframe', False)
++
++            best_label = None
++            best_iou = iou_threshold
++            # Try to match by track_id if available
++            if current_track_id is not None:
++                for label in timeline:
++                    if current_track_id == label.track_id:
++                        best_label = label
++                        break
++            else:
++                # Otherwise, match by label_id, type, and temporal continuity
++                for label in timeline:
++                    if (
++                        label.label_id == current_label_id
++                        and label.type == current_type
++                        and label.end == frame_index - framestep
++                    ):
++                        iou = IoU(label.BB[-1], bbox, framestep)
++                        if iou >= best_iou:
++                            best_iou = iou
++                            best_label = label
++
++            if best_label:
++                # Extend existing label with new bounding box and keyframe info
++                best_label.add_bb(bbox, is_keyframe)
++                best_label.end = frame_index
++            else:
++                # Create a new label object
++                label = Label(
++                    start=frame_index,
++                    end=frame_index,
++                    type=current_type,
++                    attributes=current_attributes,
++                    track_id=current_track_id,
++                    label_id=current_label_id,
++                    BB=[bbox],
++                    keyframe=[is_keyframe],
++                )
++                timeline.append(label)
++
++    return timeline
++
++def write_timeline(
++    timeline: List[Label],
++    header: dict,
++    output_file_path: str,
++    frame_range: Tuple[int, int],
++    framestep: int = 1
++) -> None:
++    """
++    Serialize a timeline of Label objects into JSON using the provided header.
++    Handles multiple objects per frame by assigning unique annotation IDs.
++    Ensures all frames in the given frame_range (with step) are present, even if empty.
++
++    Args:
++        timeline: List of Label objects.
++        header: Header dictionary (everything except 'items').
++        output_file_path: Destination JSON file path.
++        frame_range: Tuple (start_frame, end_frame) specifying the full frame range.
++        framestep: The step between frames to write (e.g., 1 for every frame, 24 for every 24th frame).
++    """
++    start_frame, end_frame = frame_range
++    items = []
++
++    for frame_index in range(start_frame, end_frame + 1, framestep):
++        # Gather annotations for this frame
++        frame_annotations = []
++        for label in timeline:
++            if label.start <= frame_index <= label.end and (frame_index - label.start) % framestep == 0:
++                idx = (frame_index - label.start) // framestep
++                if idx < len(label.BB):
++                    bbox = list(label.BB[idx])
++                    is_keyframe = label.keyframe[idx] if idx < len(label.keyframe) else False
++                    frame_annotations.append({
++                        "label_id": label.label_id,
++                        "bbox": bbox,
++                        "attributes": label.attributes,
++                        "type": label.type,
++                        "track_id": label.track_id,
++                        "keyframe": is_keyframe,
++                    })
++
++        # Build annotation dicts with sequential IDs
++        annotations = []
++        for ann_id, ann_data in enumerate(frame_annotations):
++            attributes = dict(ann_data["attributes"]) if ann_data["attributes"] else {}
++            attributes.setdefault("occluded", False)
++            attributes.setdefault("rotation", 0.0)
++            if ann_data["track_id"] is not None:
++                attributes["track_id"] = ann_data["track_id"]
++            attributes["keyframe"] = ann_data["keyframe"]
++            annotation = {
++                "id": ann_id,
++                "type": ann_data["type"],
++                "attributes": attributes,
++                "group": 0,
++                "label_id": ann_data["label_id"],
++                "z_order": 0,
++                "bbox": ann_data["bbox"]
++            }
++            annotations.append(annotation)
++
++        items.append({
++            "id": f"frame_{frame_index:06d}",
++            "annotations": annotations,
++            "attr": {"frame": frame_index},
++            "image": {"path": f"frame_{frame_index:06d}.PNG", "size": [1080, 1920]}
++        })
++
++    # Merge header and items
++    output = dict(header)
++    output["items"] = items
++
++    with open(output_file_path, 'w') as f:
++        json.dump(output, f, indent=4)
++
++def compare_timelines(
++    timeline1: List[Label],
++    timeline2: List[Label],
++    iou_threshold: float = 50.0,
++    log_path: str = "compare_log.txt"
++) -> None:
++    """
++    Compares two timelines of Label objects and prints/writes warnings for differences.
++    For each object in timeline1, tries to find a matching object in timeline2 using:
++      1. Same label_id
++      2. Overlapping frame range
++      3. IoU above threshold for overlapping frames
++      4. Matching attributes: number, text, letter, occluded, relevant
++    If a non-match is found at any step, a warning is printed and logged, and the next object is checked.
++    Also checks that every object in timeline2 is matched by at least one in timeline1.
++    """
++    warnings = []
++    attr_keys = ['number', 'text', 'letter', 'occluded', 'relevant']
++    matched_in_t2 = set()
++
++    def get_overlap_frames(obj1, obj2):
++        start = max(obj1.start, obj2.start)
++        end = min(obj1.end, obj2.end)
++        if start > end:
++            return None  # No overlap
++        return start, end
++
++    for idx1, obj1 in enumerate(timeline1):
++        # 1) Find objects with same label_id
++        candidates = [obj2 for obj2 in timeline2 if obj2.label_id == obj1.label_id]
++        if not candidates:
++            warning = (f"Label_id mismatch: No object with label_id {obj1.label_id} found in timeline2 "
++                       f"(timeline1 frames: {obj1.start}-{obj1.end})")
++            print("WARNING:", warning)
++            warnings.append(warning)
++            continue
++
++        # 2) Of those, which overlap in time
++        overlapping = []
++        for obj2 in candidates:
++            overlap = get_overlap_frames(obj1, obj2)
++            if overlap:
++                overlapping.append((obj2, overlap))
++        if not overlapping:
++            warning = (f"Timeframe mismatch: No object with label_id {obj1.label_id} in timeline2 overlaps in time "
++                       f"(timeline1 frames: {obj1.start}-{obj1.end})")
++            print("WARNING:", warning)
++            warnings.append(warning)
++            continue
++
++        # 3) Of those, check IoU in overlapping frames
++        iou_match = None
++        for obj2, (start, end) in overlapping:
++            iou_ok = True
++            for frame in range(start, end + 1):
++                idx1_frame = (frame - obj1.start)
++                idx2_frame = (frame - obj2.start)
++                if idx1_frame < 0 or idx2_frame < 0 or idx1_frame >= len(obj1.BB) or idx2_frame >= len(obj2.BB):
++                    continue  # skip if out of bounds
++                iou = IoU(obj1.BB[idx1_frame], obj2.BB[idx2_frame])
++                if iou < iou_threshold:
++                    iou_ok = False
++                    break
++            if iou_ok:
++                iou_match = obj2
++                overlap_range = (start, end)
++                break
++        if not iou_match:
++            warning = (f"IoU mismatch: No object with label_id {obj1.label_id} in timeline2 has sufficient IoU "
++                       f"in overlapping frames (timeline1 frames: {obj1.start}-{obj1.end})")
++            print("WARNING:", warning)
++            warnings.append(warning)
++            continue
++
++        # 4) Check attributes
++        for key in attr_keys:
++            v1 = obj1.attributes.get(key) if obj1.attributes else None
++            v2 = iou_match.attributes.get(key) if iou_match.attributes else None
++            if v1 != v2:
++                warning = (f"Attribute mismatch '{key}' for label_id {obj1.label_id} "
++                           f"(timeline1 frames: {obj1.start}-{obj1.end}, timeline2 frames: {iou_match.start}-{iou_match.end}): "
++                           f"timeline1: {v1}, timeline2: {v2}")
++                print("WARNING:", warning)
++                warnings.append(warning)
++                break  # Do not go deeper for this object
++
++        # Mark this object in timeline2 as matched
++        matched_in_t2.add(id(iou_match))
++
++    # Now check for objects in timeline2 that were not matched by any in timeline1
++    for obj2 in timeline2:
++        if id(obj2) not in matched_in_t2:
++            warning = (f"Unmatched object in timeline2: label_id {obj2.label_id} "
++                       f"(timeline2 frames: {obj2.start}-{obj2.end}) was not matched by any object in timeline1")
++            print("WARNING:", warning)
++            warnings.append(warning)
++
++    # Write warnings to log file
++    with open(log_path, "w") as logf:
++        for w in warnings:
++            logf.write(w + "\n")
++
++def compare():
++    """
++    Interactive function to compare two timelines.
++    Asks the user for all required parameters and runs the comparison.
++    """
++    print("Compare two timelines")
++    # Ask for both timeline paths
++    path1 = input("Enter the path to the first input JSON file: ").strip()
++    while not os.path.isfile(path1):
++        print(f"File not found: {path1}")
++        path1 = input("Please enter a valid path to the first input JSON file: ").strip()
++
++    path2 = input("Enter the path to the second input JSON file: ").strip()
++    while not os.path.isfile(path2):
++        print(f"File not found: {path2}")
++        path2 = input("Please enter a valid path to the second input JSON file: ").strip()
++
++    # Ask for IoU threshold
++    try:
++        iou_threshold = float(input("Enter IoU threshold (default 50.0): ").strip())
++    except ValueError:
++        print("Invalid input for IoU threshold. Using default value of 50.0.")
++        iou_threshold = 50.0
++
++    # Ask for log file path
++    log_path = input("Enter the path for the log file (default: compare_log.txt): ").strip()
++    if not log_path:
++        log_path = "compare_log.txt"
++
++    # Load timelines
++    framestep1 = detect_framestep(path1)
++    framestep2 = detect_framestep(path2)
++    timeline1 = parse_timeline(path1, framestep=framestep1)
++    timeline2 = parse_timeline(path2, framestep=framestep2)
++
++    compare_timelines(
++        timeline1,
++        timeline2,
++        iou_threshold=iou_threshold,
++        log_path=log_path
++    )
++    print("Comparison done. See log for details.")
++
++def combine():
++    """
++    Interactive function to clean up a single timeline.
++    Removes short-lived objects and writes the result to a new file.
++    """
++    path = input("Enter the path to the input JSON file: ").strip()
++    while not os.path.isfile(path):
++        print(f"File not found: {path}")
++        path = input("Please enter a valid path to the input JSON file: ").strip()
++
++    try:
++        consecutive_frames = int(input("Enter the minimum number of consecutive frames an object must exist: ").strip())
++    except ValueError:
++        print("Invalid input for consecutive frames. Using default value of 5.")
++        consecutive_frames = 5
++
++    while True:
++        output_path = input("Enter the path and name where the output JSON should be saved: ").strip()
++        output_dir = os.path.dirname(output_path)
++        if output_dir and not os.path.exists(output_dir):
++            try:
++                os.makedirs(output_dir)
++            except Exception as e:
++                print(f"Could not create output directory: {output_dir}\n{e}")
++                continue  # Ask again for output path
++        # Try to open the file for writing to check permissions
++        try:
++            with open(output_path, 'w') as f:
++                pass
++            break  # Path is valid and writable
++        except Exception as e:
++            print(f"Cannot write to the specified file: {output_path}\n{e}")
++            continue  # Ask again for output path
++
++    bounds = get_frame_range(path)
++    header = get_json_header(path)
++    framestep = detect_framestep(path)
++    timeline = parse_timeline(path, iou_threshold=0.01, framestep=framestep)
++    timeline = remove_single_frame_objects(timeline, framestep=framestep, consecutive_frames=consecutive_frames)
++    assign_unique_track_ids_and_set_keyframes(timeline)
++    write_timeline(
++        timeline,
++        header,
++        output_path,
++        bounds,
++        framestep=framestep
++    )
++    print("done")
++
++def merch():
++    """
++    Interactive function to merge two timelines.
++    Asks the user for all required parameters and writes the merged timeline to a new file.
++    """
++    print("Combine two timelines (merging)")
++    # Prompt for both timeline paths
++    path1 = input("Enter the path to the first input JSON file: ").strip()
++    while not os.path.isfile(path1):
++        print(f"File not found: {path1}")
++        path1 = input("Please enter a valid path to the first input JSON file: ").strip()
++
++    path2 = input("Enter the path to the second input JSON file: ").strip()
++    while not os.path.isfile(path2):
++        print(f"File not found: {path2}")
++        path2 = input("Please enter a valid path to the second input JSON file: ").strip()
++
++    # Ask for IoU threshold
++    try:
++        iou_threshold = float(input("Enter IoU threshold for merging (default 50.0): ").strip())
++    except ValueError:
++        print("Invalid input for IoU threshold. Using default value of 50.0.")
++        iou_threshold = 50.0
++
++    # Ask for merge method
++    print("Select merge method for overlapping frames:")
++    print("  1: Use BB from first timeline")
++    print("  2: Use BB from second timeline")
++    print("  3: Random BB from either timeline")
++    print("  4: Average BB from both timelines")
++    try:
++        method = int(input("Enter method (1-4): ").strip())
++        if method not in [1, 2, 3, 4]:
++            raise ValueError
++    except ValueError:
++        print("Invalid input for method. Using default method 1.")
++        method = 1
++
++    # Ask for output path
++    while True:
++        output_path = input("Enter the path and name where the output JSON should be saved: ").strip()
++        output_dir = os.path.dirname(output_path)
++        if output_dir and not os.path.exists(output_dir):
++            try:
++                os.makedirs(output_dir)
++            except Exception as e:
++                print(f"Could not create output directory: {output_dir}\n{e}")
++                continue
++        try:
++            with open(output_path, 'w') as f:
++                pass
++            break
++        except Exception as e:
++            print(f"Cannot write to the specified file: {output_path}\n{e}")
++            continue
++
++    # Load timelines
++    timeline1 = parse_timeline(path1)
++    timeline2 = parse_timeline(path2)
++    merged = combine_timelines(timeline1, timeline2, method=method, iou_threshold=iou_threshold)
++
++    # Use header and frame range from first file
++    header = get_json_header(path1)
++    bounds = get_frame_range(path1)
++    framestep = detect_framestep(path1)
++    assign_unique_track_ids_and_set_keyframes(merged)
++    write_timeline(
++        merged,
++        header,
++        output_path,
++        bounds,
++        framestep=framestep
++    )
++    print("done")
++
++def combine_timelines(
++    timeline1: List[Label],
++    timeline2: List[Label],
++    method: int = 1,
++    iou_threshold: float = 50.0
++) -> List[Label]:
++    """
++    Combines two timelines into one, matching objects by label_id and overlapping frames, but not attributes.
++    For overlapping frames, bounding boxes are merged according to the selected method:
++        1: Use BB from timeline1
++        2: Use BB from timeline2
++        3: Randomly choose BB from timeline1 or timeline2 for each frame
++        4: Use the average of both bounding boxes for each frame
++    If an object exists only in one timeline, it is added as-is.
++    """
++    def get_overlap_frames(obj1, obj2):
++        start = max(obj1.start, obj2.start)
++        end = min(obj1.end, obj2.end)
++        if start > end:
++            return None
++        return start, end
++
++    used_in_t2 = set()
++    merged_timeline = []
++
++    for obj1 in timeline1:
++        # 1) Find objects with same label_id
++        candidates = [obj2 for obj2 in timeline2 if obj2.label_id == obj1.label_id]
++        if not candidates:
++            # No match, add as is
++            merged_timeline.append(obj1)
++            continue
++
++        # 2) Of those, which overlap in time
++        overlapping = []
++        for obj2 in candidates:
++            overlap = get_overlap_frames(obj1, obj2)
++            if overlap:
++                overlapping.append((obj2, overlap))
++        if not overlapping:
++            # No overlap, add as is
++            merged_timeline.append(obj1)
++            continue
++
++        # 3) Of those, check IoU in overlapping frames
++        iou_match = None
++        for obj2, (start, end) in overlapping:
++            iou_ok = True
++            for frame in range(start, end + 1):
++                idx1_frame = frame - obj1.start
++                idx2_frame = frame - obj2.start
++                if idx1_frame < 0 or idx2_frame < 0 or idx1_frame >= len(obj1.BB) or idx2_frame >= len(obj2.BB):
++                    continue
++                iou = IoU(obj1.BB[idx1_frame], obj2.BB[idx2_frame])
++                if iou < iou_threshold:
++                    iou_ok = False
++                    break
++            if iou_ok:
++                iou_match = obj2
++                overlap_range = (start, end)
++                break
++
++        if not iou_match:
++            # No IoU match, add as is
++            merged_timeline.append(obj1)
++            continue
++
++        used_in_t2.add(id(iou_match))
++
++        # Merge the objects
++        new_start = min(obj1.start, iou_match.start)
++        new_end = max(obj1.end, iou_match.end)
++        new_BB = []
++        new_keyframe = []
++        for frame in range(new_start, new_end + 1):
++            idx1 = frame - obj1.start
++            idx2 = frame - iou_match.start
++            bb1 = obj1.BB[idx1] if 0 <= idx1 < len(obj1.BB) else None
++            bb2 = iou_match.BB[idx2] if 0 <= idx2 < len(iou_match.BB) else None
++            kf1 = obj1.keyframe[idx1] if 0 <= idx1 < len(obj1.keyframe) else False
++            kf2 = iou_match.keyframe[idx2] if 0 <= idx2 < len(iou_match.keyframe) else False
++
++            if bb1 is not None and bb2 is not None and overlap_range[0] <= frame <= overlap_range[1]:
++                if method == 1:
++                    new_BB.append(bb1)
++                    new_keyframe.append(kf1)
++                elif method == 2:
++                    new_BB.append(bb2)
++                    new_keyframe.append(kf2)
++                elif method == 3:
++                    if random.choice([True, False]):
++                        new_BB.append(bb1)
++                        new_keyframe.append(kf1)
++                    else:
++                        new_BB.append(bb2)
++                        new_keyframe.append(kf2)
++                elif method == 4:
++                    avg_bb = tuple((a + b) / 2 for a, b in zip(bb1, bb2))
++                    new_BB.append(avg_bb)
++                    new_keyframe.append(kf1 or kf2)
++            elif bb1 is not None:
++                new_BB.append(bb1)
++                new_keyframe.append(kf1)
++            elif bb2 is not None:
++                new_BB.append(bb2)
++                new_keyframe.append(kf2)
++            else:
++                # Should not happen, but just in case
++                new_BB.append((0, 0, 0, 0))
++                new_keyframe.append(False)
++
++        merged_label = Label(
++            start=new_start,
++            end=new_end,
++            type=obj1.type,
++            attributes=obj1.attributes,  # You can decide how to merge attributes if needed
++            label_id=obj1.label_id,
++            track_id=obj1.track_id,
++            BB=new_BB,
++            keyframe=new_keyframe
++        )
++        merged_timeline.append(merged_label)
++
++    # Add unmatched objects from timeline2
++    for obj2 in timeline2:
++        if id(obj2) not in used_in_t2:
++            merged_timeline.append(obj2)
++
++    return merged_timeline
++
++def main():
++    """
++    Main entry point for the program.
++    Asks the user which function to execute.
++    """
++    print("Please select a function to execute:")
++    print("  1) Compare two timelines")
++    print("  2) Combine two timelines")
++    print("  3) Autoannotation fix")
++    choice = input("Enter choice (1/2/3): ").strip().lower()
++    if choice == '1':
++        compare()
++    elif choice == '2':
++        merch()
++    elif choice == '3':
++        combine()
++    else:
++        print(f"Invalid choice: '{choice}'. Please run the program again and select either 1 or 2.")
++
++if __name__ == "__main__":
++    main()
++
++
