@@ -1,0 +1,179 @@
+From 03f119246a71406d314551eecc414f7438f6c276 Mon Sep 17 00:00:00 2001
+From: Youssef Kashef <youssef-kashef@example.invalid>
+Date: Wed, 18 Jun 2025 12:19:12 +0200
+Subject: [PATCH 5/9] Add an export CLI and read annotations from ZIP files
+
+---
+ output_customization/cvat_export_utils.py     | 33 ++++++-
+ .../run_customize_cvat_export.py              | 97 +++++++++++++++++++
+ 2 files changed, 128 insertions(+), 2 deletions(-)
+ create mode 100644 output_customization/run_customize_cvat_export.py
+
+diff --git a/output_customization/cvat_export_utils.py b/output_customization/cvat_export_utils.py
+index 22d6e7f..99e6818 100644
+--- a/output_customization/cvat_export_utils.py
++++ b/output_customization/cvat_export_utils.py
+@@ -3,6 +3,30 @@ from typing import Any, List, Tuple
+ import json
+ import os
+ import random
++import zipfile
++import tempfile
++from tqdm import tqdm
++
++def write_json_to_temp(zip_path, json_filename='annotations/default.json'):
++    """
++    Extracts a JSON file from a ZIP archive and writes its content to a temporary file.
++
++    :param zip_path: Path to the ZIP file.
++    :param json_filename: Name of the JSON file inside the ZIP.
++    :return: Path to the temporary file containing the JSON content.
++    """
++    with zipfile.ZipFile(zip_path, 'r') as zip_file:
++        if json_filename in zip_file.namelist():
++            with zip_file.open(json_filename) as json_file:
++                # Read the JSON content
++                json_content = json_file.read().decode('utf-8')
++                # Create a temporary file
++                temp_file = tempfile.NamedTemporaryFile(delete=False, suffix=".json")
++                with open(temp_file.name, 'w') as temp:
++                    temp.write(json_content)
++                return temp_file.name
++        else:
++            raise FileNotFoundError(f"{json_filename} not found in {zip_path}")
+ 
+ 
+ @dataclass
+@@ -264,7 +288,7 @@ def write_timeline(
+     start_frame, end_frame = frame_range
+     items = []
+ 
+-    for frame_index in range(start_frame, end_frame + 1, framestep):
++    for frame_index in tqdm(range(start_frame, end_frame + 1, framestep), desc="Processing frames"):
+         # Gather annotations for this frame
+         frame_annotations = []
+         for label in timeline:
+@@ -491,7 +515,8 @@ def combine(path=None, consecutive_frames=None, output_path=None):
+ 
+     if consecutive_frames is None:
+         try:
+-            consecutive_frames = int(input("Enter the minimum number of consecutive frames an object must exist: ").strip())
++            consecutive_frames = int(
++                input("Enter the minimum number of consecutive frames an object must exist: ").strip())
+         except ValueError:
+             print("Invalid input for consecutive frames. Using default value of 5.")
+             consecutive_frames = 5
+@@ -519,6 +544,10 @@ def combine(path=None, consecutive_frames=None, output_path=None):
+             print(f"Cannot write to the specified file: {output_path}\n{e}")
+             continue  # Ask again for output path
+ 
++    if os.path.splitext(path)[1] == '.zip':
++        # If the input is a zip file, extract the JSON first
++        path = write_json_to_temp(path, 'annotations/default.json')
++
+     bounds = get_frame_range(path)
+     header = get_json_header(path)
+     framestep = detect_framestep(path)
+diff --git a/output_customization/run_customize_cvat_export.py b/output_customization/run_customize_cvat_export.py
+new file mode 100644
+index 0000000..58da08f
+--- /dev/null
++++ b/output_customization/run_customize_cvat_export.py
+@@ -0,0 +1,97 @@
++import os.path
++
++from cvat_export_utils import compare, combine, merch
++
++import argparse
++
++def create_parser():
++    parser = argparse.ArgumentParser("Handle annotations exported from CVAT")
++    parser.add_argument("--path1",
++                        type=str,
++                        required=True,
++                        help="Set path to first input file.")
++    parser.add_argument("--path2",
++                        type=str,
++                        required=False,
++                        help="Set path to second input file. (relevant for compare and combine functions)")
++    parser.add_argument("--output_path",
++                        type=str,
++                        required=False,
++                        help="Set path to output_path")
++    parser.add_argument("--iou_threshold",
++                        type=float,
++                        default=50.0,
++                        help='Set value for IOU threshold.')
++    parser.add_argument("--consecutive_frames",
++                        type=int,
++                        default=5,
++                        help="Set number of consecutive frames for autoannotation fix.")
++    parser.add_argument("--method",
++                        type=str,
++                        choices=['compare', 'merch', 'combine'],
++                        required=True,
++                        help=(
++                            "Set method for handling exported annotations:\n"
++                            "  compare: Compare two timelines.\n"
++                            "  merch: Merge/Combine two timelines into on.\n"
++                            "  combine: Fix automatic annotations by combining detections of the same object from consecutive frames into a track."
++                        ))
++    parser.add_argument("--method_merge",
++                        type=str,
++                        choices=['1', '2', 'random', 'average'],
++                        required=False,
++                        default='1',
++                        help=(
++                            "Set method for merging bounding boxes from two timelines:\n"
++                            "  1: Use BB from first timelin\n"
++                            "  2: Use BB from second timeline.\n"
++                            "  random: Random BB from either timeline."
++                            "  average: Average BB from both timelines"
++                        ))
++    return parser
++
++
++if __name__ == "__main__":
++    """
++    Main entry point for the program.
++    """
++    parser = create_parser()
++    args = parser.parse_args()
++
++    print("Operating with method:", args.method)
++
++    if args.output_path is None:
++        fname, ext = os.path.splitext(args.path1)
++        if ext.endswith('zip'):
++            ext = '.json'
++        method_args = ''
++        if args.method == 'compare':
++            method_args = str(args.iou_threshold)
++        elif args.method == 'merch':
++            method_args = str(args.iou_threshold) + "_" + args.method_merge
++        elif args.method == 'combine':
++            method_args = str(args.consecutive_frames)
++        output_path = fname + "_OUT_" + args.method + '_' + method_args + ext
++        print(f"Output path not specified. Using: {output_path}")
++    else:
++        output_path = args.output_path
++
++    if args.method == 'compare':
++        compare(path1=args.path1,
++                path2=None,
++                iou_threshold=args.iou_threshold,
++                log_path=output_path)
++    elif args.method == 'merch':
++        merge_method_number = ['1', '2', 'random', 'average'].index(args.method_merge) + 1
++        merch(path1=args.path1,
++              path2=args.path2,
++              iou_threshold=args.iou_threshold,
++              method=merge_method_number,
++              output_path=output_path)
++    elif args.method == 'combine':
++        combine(path=args.path1,
++                consecutive_frames=args.consecutive_frames,
++                output_path=output_path)
++    else:
++        print(f"Invalid choice: '{args.method}'. Please run the program again and select a valid method.")
++
