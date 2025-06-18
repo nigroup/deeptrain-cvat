@@ -1,0 +1,41 @@
+From fb48088d903ec40a46de0fe06855b21463a8771a Mon Sep 17 00:00:00 2001
+From: Youssef Kashef <youssef-kashef@example.invalid>
+Date: Wed, 18 Jun 2025 16:42:03 +0200
+Subject: [PATCH 6/9] Add a batch wrapper for processing export archives
+
+---
+ ..._customize_cvat_export_combine_from_dir.sh | 25 +++++++++++++++++++
+ 1 file changed, 25 insertions(+)
+ create mode 100644 output_customization/run_customize_cvat_export_combine_from_dir.sh
+
+diff --git a/output_customization/run_customize_cvat_export_combine_from_dir.sh b/output_customization/run_customize_cvat_export_combine_from_dir.sh
+new file mode 100644
+index 0000000..1671cf4
+--- /dev/null
++++ b/output_customization/run_customize_cvat_export_combine_from_dir.sh
+@@ -0,0 +1,25 @@
++#!/bin/bash
++
++SEARCH_DIR="$1"
++SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
++
++if [ ! -d "$SEARCH_DIR" ]; then
++  echo "Directory $SEARCH_DIR does not exist."
++  exit 1
++fi
++
++# Store all zip files in an array
++mapfile -t zipfiles < <(find "$SEARCH_DIR" -type f -name "*.zip")
++
++# Count and print the number
++zip_count=${#zipfiles[@]}
++echo "Found $zip_count zip file(s) in $SEARCH_DIR"
++
++# Loop through and process each file
++for i in "${!zipfiles[@]}"; do
++  zipfile="${zipfiles[$i]}"
++  echo "Processing file $((i+1)) of $zip_count: $zipfile"
++  python ${SCRIPT_DIR}/run_customize_cvat_export.py \
++	--path1 "$zipfile" \
++	--method combine
++done
