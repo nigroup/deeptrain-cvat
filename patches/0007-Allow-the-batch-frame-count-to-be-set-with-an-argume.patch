@@ -1,0 +1,29 @@
+From 9e62aac1c16eb5ae10d46927e2d879c3f942c735 Mon Sep 17 00:00:00 2001
+From: Youssef Kashef <youssef-kashef@example.invalid>
+Date: Wed, 9 Dec 2026 18:32:02 +0100
+Subject: [PATCH 7/9] Allow the batch frame count to be set with an argument
+
+---
+ .../run_customize_cvat_export_combine_from_dir.sh             | 4 +++-
+ 1 file changed, 3 insertions(+), 1 deletion(-)
+
+diff --git a/output_customization/run_customize_cvat_export_combine_from_dir.sh b/output_customization/run_customize_cvat_export_combine_from_dir.sh
+index 1671cf4..6872db6 100644
+--- a/output_customization/run_customize_cvat_export_combine_from_dir.sh
++++ b/output_customization/run_customize_cvat_export_combine_from_dir.sh
+@@ -1,6 +1,7 @@
+ #!/bin/bash
+ 
+ SEARCH_DIR="$1"
++consecutive_frames="${2:-5}"
+ SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
+ 
+ if [ ! -d "$SEARCH_DIR" ]; then
+@@ -21,5 +22,6 @@ for i in "${!zipfiles[@]}"; do
+   echo "Processing file $((i+1)) of $zip_count: $zipfile"
+   python ${SCRIPT_DIR}/run_customize_cvat_export.py \
+ 	--path1 "$zipfile" \
+-	--method combine
++	--method combine \
++	--consecutive_frames ${consecutive_frames}
+ done
