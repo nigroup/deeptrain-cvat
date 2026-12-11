@@ -1,0 +1,73 @@
+From e508ee97f581c0ab498692672a285e7674416a2e Mon Sep 17 00:00:00 2001
+From: Codex <codex@example.invalid>
+Date: Fri, 11 Dec 2026 15:02:24 +0000
+Subject: [PATCH 9/9] Build and discard UI dependencies in a single layer
+
+---
+ Dockerfile.ui | 49 ++++++++++++++++++-------------------------------
+ 1 file changed, 18 insertions(+), 31 deletions(-)
+
+diff --git a/Dockerfile.ui b/Dockerfile.ui
+index 3672955..7c6b565 100644
+--- a/Dockerfile.ui
++++ b/Dockerfile.ui
+@@ -4,41 +4,28 @@ ENV TERM=xterm \
+     LANG='C.UTF-8'  \
+     LC_ALL='C.UTF-8'
+ 
+-# Install dependencies
+-COPY package.json /tmp/
+-COPY yarn.lock /tmp/
+-COPY cvat-core/package.json /tmp/cvat-core/
+-COPY cvat-canvas/package.json /tmp/cvat-canvas/
+-COPY cvat-canvas3d/package.json /tmp/cvat-canvas3d/
+-COPY cvat-ui/package.json /tmp/cvat-ui/
+-COPY cvat-data/package.json /tmp/cvat-data/
+-
+-# Install common dependencies
+-WORKDIR /tmp/
+-RUN --mount=type=secret,id=build_ca,required=false \
++ARG UI_APP_CONFIG=""
++ARG CLIENT_PLUGINS=""
++ARG DISABLE_SOURCE_MAPS=""
++ARG NODE_OPTIONS=--max-old-space-size=6144
++
++# Build from the pinned lockfile and carry only compiled assets into the runtime image.
++RUN --mount=type=bind,source=.,target=/src,readonly \
++    --mount=type=secret,id=build_ca,required=false \
++    set -eu; \
+     if [ -f /run/secrets/build_ca ]; then export NODE_EXTRA_CA_CERTS=/run/secrets/build_ca; fi; \
+-    DISABLE_HUSKY=1 yarn --frozen-lockfile --non-interactive
+-
+-# Build source code
+-COPY cvat-data/ /tmp/cvat-data/
+-COPY cvat-core/ /tmp/cvat-core/
+-COPY cvat-canvas3d/ /tmp/cvat-canvas3d/
+-COPY cvat-canvas/ /tmp/cvat-canvas/
+-COPY cvat-ui/ /tmp/cvat-ui/
+-
+-ARG UI_APP_CONFIG
+-ARG CLIENT_PLUGINS
+-ARG DISABLE_SOURCE_MAPS
+-ARG SOURCE_MAPS_TOKEN
+-
+-RUN CLIENT_PLUGINS="${CLIENT_PLUGINS}" \
+-DISABLE_SOURCE_MAPS="${DISABLE_SOURCE_MAPS}" \
+-UI_APP_CONFIG="${UI_APP_CONFIG}" \
+-SOURCE_MAPS_TOKEN="${SOURCE_MAPS_TOKEN}" yarn run build:cvat-ui
++    mkdir /build; cd /build; \
++    cp -a /src/package.json /src/yarn.lock /src/cvat-data /src/cvat-core \
++        /src/cvat-canvas3d /src/cvat-canvas /src/cvat-ui .; \
++    DISABLE_HUSKY=1 yarn --frozen-lockfile --non-interactive; \
++    CLIENT_PLUGINS="${CLIENT_PLUGINS}" DISABLE_SOURCE_MAPS="${DISABLE_SOURCE_MAPS}" \
++        UI_APP_CONFIG="${UI_APP_CONFIG}" NODE_OPTIONS="${NODE_OPTIONS}" yarn run build:cvat-ui; \
++    mv cvat-ui/dist /dist; \
++    cd /; rm -rf /build; yarn cache clean
+ 
+ FROM nginx:1.27.4-alpine3.21-slim@sha256:b05aceb5ec1844435cae920267ff9949887df5b88f70e11d8b2871651a596612
+ 
+ # Replace default.conf configuration to remove unnecessary rules
+ COPY cvat-ui/react_nginx.conf /etc/nginx/conf.d/default.conf
+ COPY cvat-ui/robots.txt /usr/share/nginx/html/
+-COPY --from=cvat-ui /tmp/cvat-ui/dist /usr/share/nginx/html/
++COPY --from=cvat-ui /dist /usr/share/nginx/html/
