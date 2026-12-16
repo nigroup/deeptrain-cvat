@@ -1,8 +1,9 @@
 # DeepTrain CVAT
 
-DeepTrain is a research project on driver assistance for railways. We use cab video to study how to recognize signals, tracks, and other features along the route.
+DeepTrain is a research project on driver assistance for railways. We use cab video to study how to recognize signals, tracks, and other features along the route. Training computer vision models requires large-scale frame-level video annotations, which we create using the open-source Computer Vision Annotation Tool (CVAT).
+This repository packages our custom extensions for CVAT 2.35.0. You can either deploy the patched instance directly or follow the step-by-step walkthrough to re-implement these changes on top of the upstream release.
 
-This repository packages the CVAT 2.35.0 customizations used for annotating those videos. [Set up CVAT](#set-up) to run the patched instance, or follow the [step-by-step re-implementation walkthrough](WALKTHROUGH.md) to build the changes by hand off of the CVAT 2.35.0 release.
+[Set up CVAT](#set-up) to run the patched instance, or follow the [step-by-step re-implementation walkthrough](WALKTHROUGH.md) to build the changes by hand off of the CVAT 2.35.0 release.
 
 ## Set up
 
