@@ -1,6 +1,8 @@
 # DeepTrain CVAT
 
-DeepTrain customizations for CVAT 2.35.0 add multi-frame tagging, shared-video setup, and annotation export tools. `./prepare` fetches the pinned upstream revision, applies the patches, and verifies the resulting tree.
+DeepTrain is a research project on driver assistance for railways. We use cab video to study how to recognize signals, tracks, and other features along the route.
+
+This repository packages the CVAT 2.35.0 customizations used for annotating those videos. [Set up CVAT](#set-up) to run the patched instance, or follow the [step-by-step re-implementation walkthrough](WALKTHROUGH.md) to build the changes by hand and use them as a starting point for porting.
 
 ## Set up
 
@@ -22,8 +24,8 @@ For shared access, use a trusted HTTPS reverse proxy. Set `CVAT_HOST` to its DNS
 ## Use the features
 
 - **Shared videos.** Put videos in `media/` or set `CVAT_SHARE_DIR` to an existing readable directory on the Docker host. Choose **Connected file share** when creating a task. The containers mount the share read-only.
-- **Multi-frame tags.** In the Standard workspace, open **Tag**, choose a label, and set **Number of frames**. The range starts at the current frame. Select a span of available frames within the job because the action can tag deleted or out-of-range frames. Keep **Skip frames** and **Forward frames** targets within the job to avoid a navigation error.
-- **Exports.** Run the tools in `.runtime/cvat/output_customization/` with Python 3.10+ and `tqdm==4.67.1`. The CLI accepts Datumaro JSON or a ZIP containing `annotations/default.json` for `combine`. See `python run_customize_cvat_export.py --help` for `combine`, `compare`, and `merch`. Use `bash run_customize_cvat_export_combine_from_dir.sh /path/to/exports` for ZIP batches.
+- **Multi-frame tags.** In the Standard workspace, open **Tag** (under extra controls on smaller screens), choose a label, and set **Number of frames**. The range starts at the current frame. Select a span of available frames within the job because the action can tag deleted or out-of-range frames. Keep **Skip frames** and **Forward frames** targets within the job to avoid a navigation error.
+- **Exports.** Run the tools in `.runtime/cvat/output_customization/` with Python 3.10+ and `tqdm==4.67.1`. The CLI accepts Datumaro JSON or a ZIP containing `annotations/default.json` for `combine`. See `python run_customize_cvat_export.py --help` for `combine`, `compare`, and `merch`. The `compare` command prompts for its second input. Use `bash run_customize_cvat_export_combine_from_dir.sh /path/to/exports` for ZIP batches.
 
 Stop with `./cvat stop` and resume with `./cvat up -d --no-build`. **`./cvat down --volumes` deletes the stack’s named data volumes.**
 
