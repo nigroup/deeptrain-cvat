@@ -1,0 +1,45 @@
+#!/usr/bin/env bash
+set -euo pipefail
+umask 022
+
+root=$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")" && pwd)
+runtime="$root/.runtime"
+target="$runtime/cvat"
+origin=https://github.com/cvat-ai/cvat.git
+read -r pin < "$root/cvat.commit"
+read -r tree < "$root/cvat.tree"
+
+mkdir -p "$runtime"
+exec 9>"$runtime/prepare.lock"
+flock 9
+
+if [[ -e "$target" || -L "$target" ]]; then
+    if [[ -L "$target" || ! -d "$target/.git" ]] ||
+        [[ $(git -C "$target" remote get-url origin) != "$origin" ]] ||
+        [[ -n $(git -C "$target" status --porcelain --untracked-files=all --ignored=matching) ]] ||
+        ! git -C "$target" merge-base --is-ancestor "$pin" HEAD ||
+        [[ $(git -C "$target" rev-parse 'HEAD^{tree}') != "$tree" ]]; then
+        printf 'Refusing to overwrite an unrelated, dirty, or outdated checkout at %s.\n' "$target" >&2
+        exit 1
+    fi
+    printf 'Prepared checkout already exists at %s\n' "$target"
+    exit 0
+fi
+
+stage=$(mktemp -d "$runtime/prepare.XXXXXXXX")
+trap 'rm -rf -- "$stage"' EXIT
+git init -q "$stage"
+git -C "$stage" remote add origin "$origin"
+git -C "$stage" fetch --no-tags --depth=1 origin "$pin"
+[[ $(git -C "$stage" rev-parse FETCH_HEAD) == "$pin" ]]
+git -C "$stage" checkout --quiet --detach "$pin"
+git -C "$stage" -c user.name='Deeptrain patch replay' -c user.email='replay@example.invalid' \
+    am --committer-date-is-author-date "$root"/patches/*.patch
+[[ $(git -C "$stage" rev-parse 'HEAD^{tree}') == "$tree" ]]
+chmod 755 "$stage"
+mv -T -n -- "$stage" "$target"
+if [[ -d "$stage" ]]; then
+    printf 'Refusing to overwrite a checkout created during preparation at %s.\n' "$target" >&2
+    exit 1
+fi
+printf 'Prepared %s at %s\n' "$pin" "$target"

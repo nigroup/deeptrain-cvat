@@ -1,0 +1,6 @@
+services:
+  nuclio:
+    ports: !override
+      - '127.0.0.1:8070:8070'
+    volumes:
+      - '${DOCKER_SOCKET:-/var/run/docker.sock}:/var/run/docker.sock'

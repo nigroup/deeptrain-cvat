@@ -1,0 +1,26 @@
+#!/usr/bin/env bash
+set -euo pipefail
+cd -- "$(dirname -- "${BASH_SOURCE[0]}")"
+
+env_file=${CVAT_ENV_FILE:-.env}
+if [[ ! -f "$env_file" ]]; then
+    printf 'Missing %s. Copy .env.example to .env and configure CVAT_SHARE_DIR.\n' "$env_file" >&2
+    exit 1
+fi
+if [[ ! -f .runtime/cvat/docker-compose.yml ]]; then
+    printf 'Run ./prepare before using Compose.\n' >&2
+    exit 1
+fi
+
+compose=(docker compose --project-directory "$PWD" --env-file "$env_file"
+    -f .runtime/cvat/docker-compose.yml -f compose.yml)
+if [[ -n ${CVAT_BUILD_CA:-} ]]; then
+    compose+=(-f compose.build-ca.yml)
+fi
+if [[ -n ${CVAT_RUNTIME_CA_BUNDLE:-} ]]; then
+    compose+=(-f compose.runtime-ca.yml)
+fi
+if [[ ${CVAT_SERVERLESS:-0} == 1 ]]; then
+    compose+=(-f .runtime/cvat/components/serverless/docker-compose.serverless.yml -f compose.serverless.yml)
+fi
+exec "${compose[@]}" "$@"

@@ -1,0 +1,78 @@
+x-shared-media: &shared-media
+  type: bind
+  source: ${CVAT_SHARE_DIR:?Set CVAT_SHARE_DIR in .env to an existing readable media directory}
+  target: /home/django/share
+  read_only: true
+  bind:
+    create_host_path: false
+
+services:
+  cvat_db:
+    image: postgres:15-alpine@sha256:d8b7ec839863b06e7767043b78fe457abac4a467d515669f33db72fa6a232f0d
+  cvat_redis_inmem:
+    image: redis:7.2.3-alpine@sha256:090276da2603db19b154602c374f505d94c10ea57e9749fc3e68e955284bf0fd
+  cvat_redis_ondisk:
+    image: apache/kvrocks:2.7.0@sha256:b335ccf7f19144656f569fc56b2c8450dbad8384a98727f1e93e07f671a7aeb9
+  cvat_server:
+    image: &server-image cvat/server:v2.35.0@sha256:fd255f35119abcc16dd7b8464b1beafe3656f5e4d11ef231071c386931abd54f
+    volumes:
+      - *shared-media
+  cvat_worker_utils:
+    image: *server-image
+  cvat_worker_import:
+    image: *server-image
+    volumes:
+      - *shared-media
+  cvat_worker_export:
+    image: *server-image
+    volumes:
+      - *shared-media
+  cvat_worker_annotation:
+    image: *server-image
+    volumes:
+      - *shared-media
+  cvat_worker_webhooks:
+    image: *server-image
+  cvat_worker_quality_reports:
+    image: *server-image
+  cvat_worker_consensus:
+    image: *server-image
+  cvat_worker_chunks:
+    image: *server-image
+    volumes:
+      - *shared-media
+  cvat_ui:
+    image: deeptrain/cvat-ui:2.35.0-patched
+    pull_policy: never
+    build:
+      context: ./.runtime/cvat
+      dockerfile: Dockerfile.ui
+      args:
+        DISABLE_SOURCE_MAPS: 'true'
+  traefik:
+    image: traefik:v3.3@sha256:2cd5cc75530c8d07ae0587c743d23eb30cae2436d07017a5ff78498b1a43d09f
+    ports: !override
+      - '${CVAT_BIND:-127.0.0.1}:${CVAT_PORT:-8086}:8080'
+    environment:
+      TRAEFIK_PROVIDERS_DOCKER: 'false'
+      NO_PROXY: cvat-server,cvat_server,cvat_ui,grafana
+      no_proxy: cvat-server,cvat_server,cvat_ui,grafana
+    volumes: !override
+      - ./routing.yml:/etc/traefik/rules/cvat.yml:ro
+  cvat_opa:
+    environment:
+      NO_PROXY: cvat-server
+      no_proxy: cvat-server
+    image: openpolicyagent/opa:0.63.0@sha256:d186780196907cbd596c9b70fa9563da9b7d37699dc446867bd777ced2d1714c
+  cvat_clickhouse:
+    image: clickhouse/clickhouse-server:23.11-alpine@sha256:731d490d85e5572ad2f519f0e467d8dc604bf692cb52541434e612a9747c1cf4
+    volumes:
+      - ./.runtime/cvat/components/analytics/clickhouse/init.sh:/docker-entrypoint-initdb.d/init.sh:ro
+  cvat_vector:
+    image: timberio/vector:0.26.0-alpine@sha256:13779856a8afe8240a1549208040dec12a50cd9b9d98b577d9327d2c212499d8
+    volumes:
+      - ./.runtime/cvat/components/analytics/vector/vector.toml:/etc/vector/vector.toml:ro
+  cvat_grafana:
+    image: grafana/grafana-oss:10.1.2@sha256:63854c5592bab6c7b8ac2ceb35b420925465eb24ef05f2402e4cb805253efb46
+    volumes:
+      - ./.runtime/cvat/components/analytics/grafana/dashboards/:/var/lib/grafana/dashboards/:ro

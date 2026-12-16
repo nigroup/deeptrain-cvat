@@ -1,0 +1,8 @@
+services:
+  cvat_ui:
+    build:
+      secrets:
+        - build_ca
+secrets:
+  build_ca:
+    file: ${CVAT_BUILD_CA:?Set CVAT_BUILD_CA to an absolute path to the build CA}

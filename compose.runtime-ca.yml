@@ -1,0 +1,11 @@
+services:
+  cvat_grafana:
+    environment:
+      SSL_CERT_FILE: /run/cvat/ca-bundle.crt
+    volumes:
+      - type: bind
+        source: ${CVAT_RUNTIME_CA_BUNDLE:?Set CVAT_RUNTIME_CA_BUNDLE to an absolute path to the host CA bundle}
+        target: /run/cvat/ca-bundle.crt
+        read_only: true
+        bind:
+          create_host_path: false

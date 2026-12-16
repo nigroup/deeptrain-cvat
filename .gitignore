@@ -1,0 +1,11 @@
+.env
+.runtime/
+media/
+weights/
+**/__pycache__/
+*.pem
+*.key
+*.crt
+*.pt
+*.onnx
+*.zip
